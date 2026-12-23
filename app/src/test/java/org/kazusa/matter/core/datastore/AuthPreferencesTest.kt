@@ -118,6 +118,51 @@ class AuthPreferencesTest {
         assertEquals("SUB=s", session.rawCookie)
     }
 
+    /** 永久登录：续期换发到新 ALF 后，失效会话必须一并恢复为已登录并清掉退出原因。 */
+    @Test
+    fun 续期换发把失效会话恢复为已登录() = runTest {
+        val prefs = AuthPreferences(RuntimeEnvironment.getApplication() as Context)
+        prefs.clearSession()
+        prefs.saveSession(uid = "123", sub = "old", subp = "oldp", rawCookie = "SUB=old; ALF=1000")
+        prefs.markSessionInvalid(SessionExpiryReason.API_REJECTED)
+
+        val changed = prefs.saveRenewedCredentials(
+            expectedUid = "123",
+            sub = "new",
+            subp = "newp",
+            rawCookie = "SUB=new; SUBP=newp; ALF=2000",
+            renewedAt = 5_000L
+        )
+
+        assertTrue(changed)
+        val session = prefs.sessionFlow.first()
+        assertTrue(session.isLoggedIn)
+        assertEquals("new", session.sub)
+        assertTrue(session.rawCookie.contains("ALF=2000"))
+        assertNull(prefs.lastSessionExpiryFlow.first())
+        assertEquals(5_000L, prefs.lastSessionRenewedAt())
+    }
+
+    /** 永久登录：原凭据仍有效时的恢复只改登录标记，凭据不动，并校验账号代次。 */
+    @Test
+    fun 恢复会话只改登录标记且校验账号代次() = runTest {
+        val prefs = AuthPreferences(RuntimeEnvironment.getApplication() as Context)
+        prefs.clearSession()
+        prefs.saveSession(uid = "123", sub = "s", subp = "p", rawCookie = "SUB=s")
+        prefs.markSessionInvalid(SessionExpiryReason.PROBE_FAILED)
+
+        // 账号已被换掉：不得把旧会话标回已登录
+        assertFalse(prefs.markSessionRestored(expectedUid = "other"))
+        assertFalse(prefs.sessionFlow.first().isLoggedIn)
+
+        assertTrue(prefs.markSessionRestored(expectedUid = "123"))
+        val session = prefs.sessionFlow.first()
+        assertTrue(session.isLoggedIn)
+        assertEquals("s", session.sub)
+        assertEquals("SUB=s", session.rawCookie)
+        assertNull(prefs.lastSessionExpiryFlow.first())
+    }
+
     /**
      * 自动退出要留下可解释的痕迹：原因 + 时间。
      * 重新登录成功后必须清掉，否则登录页会一直显示过期的「上次退出」。

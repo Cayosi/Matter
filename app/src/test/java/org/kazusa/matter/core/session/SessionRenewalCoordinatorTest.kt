@@ -54,6 +54,19 @@ class SessionRenewalCoordinatorTest {
     }
 
     @Test
+    fun `续期请求携带当前凭据供 WebView 预置 Cookie 库`() = runTest {
+        val coordinator = SessionRenewalCoordinator(timeoutMillis = 5_000)
+        val waiting = async { coordinator.awaitRenewal("SUB=s; SUBP=p; ALF=1000") }
+        runCurrent()
+
+        assertEquals("SUB=s; SUBP=p; ALF=1000", coordinator.request.value?.currentCookie)
+
+        coordinator.deliver("SUB=new; ALF=2000")
+        waiting.await()
+        assertNull(coordinator.request.value)
+    }
+
+    @Test
     fun `主动取消立刻放行`() = runTest {
         val coordinator = SessionRenewalCoordinator(timeoutMillis = 5_000)
         val waiting = async { coordinator.awaitRenewal() }

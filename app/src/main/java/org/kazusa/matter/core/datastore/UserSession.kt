@@ -42,6 +42,15 @@ data class UserSession(
     fun sessionDaysRemaining(nowEpochSeconds: Long): Long? =
         sessionExpiresAt?.let { (it - nowEpochSeconds) / SECONDS_PER_DAY }
 
+    /**
+     * 是否仍有可用来恢复登录的本地凭据。
+     *
+     * 永久登录的判定口径：账号不是访客，且密文里至少还有 `SUB` 或整串 Cookie。
+     * 判定失效只把 `isLoggedIn` 置 false，凭据会一直保留到用户主动登出。
+     */
+    val hasRestorableCredentials: Boolean
+        get() = uid.isNotBlank() && uid != "guest" && (sub.isNotBlank() || rawCookie.isNotBlank())
+
     private companion object {
         /** `ALF=1798028528`：前一项可能是别的 Cookie，用 `;` 或串首界定。 */
         val ALF_PATTERN = Regex("(?:^|;)\\s*ALF=(\\d+)")

@@ -15,6 +15,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -176,8 +177,21 @@ fun MatterNavGraph() {
         }
     }
 
+    // 永久登录：冷启动时若凭据还在、只是上次被判失效（is_logged_in=false），先无感恢复：
+    // 原凭据仍有效就直接恢复登录，已过期就强制 SSO 换一份新 ALF 的凭据。
+    // 期间继续显示启动指示器；只有确实恢复不了才落到登录页。
+    var restoreChecked by remember { mutableStateOf(false) }
+    var restoredByRetry by remember { mutableStateOf(false) }
+    LaunchedEffect(session) {
+        val current = session ?: return@LaunchedEffect
+        if (!current.isLoggedIn && current.hasRestorableCredentials) {
+            restoredByRetry = authRepository.restoreSession()
+        }
+        restoreChecked = true
+    }
+
     // 状态加载中保护，防止 DataStore 首次空流导致欢迎页闪现
-    if (isOnboardingCompleted == null || session == null) {
+    if (isOnboardingCompleted == null || session == null || !restoreChecked) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
         }
@@ -186,11 +200,11 @@ fun MatterNavGraph() {
 
     // 路由分发决策：
     // 1. 只有首次安装且未完成引导时进入 Onboarding；
-    // 2. 已登录直接进入 MainTabs；
+    // 2. 已登录（或刚从失效态成功恢复）直接进入 MainTabs；
     // 3. 退出登录或未登录进入 Login，绝不重复触发 Onboarding。
     val startDestination: Screen = when {
         !isOnboardingCompleted!! -> Screen.Onboarding
-        session?.isLoggedIn == true -> Screen.MainTabs
+        session?.isLoggedIn == true || restoredByRetry -> Screen.MainTabs
         else -> Screen.Login
     }
 
@@ -350,6 +364,7 @@ fun MatterNavGraph() {
                                                 clearWebCookiesOnEnter = session?.let { current ->
                                                     current.sub.isBlank() && current.rawCookie.isBlank()
                                                 } ?: true,
+                                                seedCookieHeader = session?.cookieHeader.orEmpty(),
                                                 onLoginSuccess = {
                                                     replaceRoot(Screen.MainTabs)
                                                 }

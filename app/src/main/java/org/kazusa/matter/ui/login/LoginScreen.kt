@@ -55,9 +55,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.kazusa.matter.core.network.WeiboRequestHeaders
+import org.kazusa.matter.core.platform.WebCookieJar
 import org.kazusa.matter.core.datastore.LastSessionExpiry
 import org.kazusa.matter.core.session.WebSessionCookieStore
-import org.kazusa.matter.data.repository.AuthCookieSanitizer
 import org.kazusa.matter.ui.components.ImmersiveTopBar
 import org.kazusa.matter.ui.components.MatterCard
 import org.kazusa.matter.ui.components.TopBarTitleText
@@ -82,6 +82,11 @@ fun LoginScreen(
     clearWebCookiesOnEnter: Boolean = true,
     /** 上一次自动退出的原因；主动登出时为 null。用来解释「为什么又退出了」。 */
     lastSessionExpiry: LastSessionExpiry? = null,
+    /**
+     * 本地仍保留的权威凭据。会话被判失效但密文还在时先灌回 WebView，
+     * 让登录页的 SSO 能直接拿 passport 长期会话自动恢复，而不是从零要求重新授权。
+     */
+    seedCookieHeader: String = "",
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -165,7 +170,11 @@ fun LoginScreen(
                         // （doUpdateVisitedHistory + onPageFinished），失败后不应反复打接口。
                         var lastAttemptedCookie by remember { mutableStateOf("") }
                         LaunchedEffect(Unit) {
-                            if (clearWebCookiesOnEnter) webCookieStore.clearAll()
+                            if (clearWebCookiesOnEnter) {
+                                webCookieStore.clearAll()
+                            } else {
+                                WebCookieJar.seed(seedCookieHeader)
+                            }
                             cookieStoreCleared = true
                         }
                         // 离开登录页释放 WebView：仅把它从组合树摘掉不会销毁原生实例。
@@ -208,18 +217,9 @@ fun LoginScreen(
                                                 )
                                                 if (isAtSigninPage) return
 
-                                                val cookiePool = buildString {
-                                                    append(cookieManager.getCookie("https://m.weibo.cn").orEmpty()).append("; ")
-                                                    append(cookieManager.getCookie("https://weibo.cn").orEmpty()).append("; ")
-                                                    append(cookieManager.getCookie("https://weibo.com").orEmpty()).append("; ")
-                                                    append(cookieManager.getCookie("https://passport.weibo.com").orEmpty()).append("; ")
-                                                    append(cookieManager.getCookie("https://sina.cn").orEmpty()).append("; ")
-                                                    currentUrl?.let { append(cookieManager.getCookie(it).orEmpty()) }
-                                                }
-
-                                                // 多域名拼接后按「首个非空值生效」去重，
-                                                // 防止两个账号的 SUB 同头发给服务端
-                                                val sanitizedPool = AuthCookieSanitizer.canonicalize(cookiePool)
+                                                // 多个域名的 Cookie 按 ALF 新鲜度合并：旧 SUB 不会盖过刚换发的新值，
+                                                // 也不会把两个账号的 SUB 同时发给服务端
+                                                val sanitizedPool = WebCookieJar.readFreshest(currentUrl)
 
                                                 val hasSubCookie = sanitizedPool.contains("SUB=")
                                                 val isRedirectedToTarget = currentUrl != null && (
@@ -329,17 +329,8 @@ fun LoginScreen(
 
                                         Button(
                                             onClick = {
-                                                val cookieManager = CookieManager.getInstance()
                                                 val url = webViewRef?.url
-                                                val cookiePool = buildString {
-                                                    append(cookieManager.getCookie("https://m.weibo.cn").orEmpty()).append("; ")
-                                                    append(cookieManager.getCookie("https://weibo.cn").orEmpty()).append("; ")
-                                                    append(cookieManager.getCookie("https://weibo.com").orEmpty()).append("; ")
-                                                    append(cookieManager.getCookie("https://passport.weibo.com").orEmpty()).append("; ")
-                                                    append(cookieManager.getCookie("https://sina.cn").orEmpty()).append("; ")
-                                                    url?.let { append(cookieManager.getCookie(it).orEmpty()) }
-                                                }
-                                                viewModel.loginWithCookie(AuthCookieSanitizer.canonicalize(cookiePool))
+                                                viewModel.loginWithCookie(WebCookieJar.readFreshest(url))
                                             },
                                             enabled = uiState !is LoginUiState.Loading,
                                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),

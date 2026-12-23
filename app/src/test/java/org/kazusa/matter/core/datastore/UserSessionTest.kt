@@ -46,6 +46,20 @@ class UserSessionTest {
     }
 
     @Test
+    fun `失效但凭据仍在的账号可恢复，访客与空凭据不可恢复`() {
+        assertTrue(
+            UserSession(uid = "123", sub = "s", isLoggedIn = false).hasRestorableCredentials
+        )
+        assertTrue(
+            UserSession(uid = "123", rawCookie = "SUB=s", isLoggedIn = false).hasRestorableCredentials
+        )
+        // 访客、空账号、只剩 uid 没有凭据都不应触发恢复
+        assertTrue(!UserSession(uid = "guest", sub = "visitor", isLoggedIn = false).hasRestorableCredentials)
+        assertTrue(!UserSession(uid = "", sub = "s", isLoggedIn = false).hasRestorableCredentials)
+        assertTrue(!UserSession(uid = "123", isLoggedIn = false).hasRestorableCredentials)
+    }
+
+    @Test
     fun `ALF 参与 cookieHeader 但不会覆盖 SUB`() {
         val sample = session("ALF=1000; SUB=real_sub; SUBP=real_subp")
         assertTrue(sample.cookieHeader.contains("ALF=1000"))

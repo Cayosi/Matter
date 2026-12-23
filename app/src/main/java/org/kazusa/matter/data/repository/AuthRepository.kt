@@ -217,9 +217,13 @@ class AuthRepository(
      *
      * @return 是否真的换到了新凭据。
      */
-    suspend fun renewSessionIfDue(force: Boolean = false): Boolean {
+    suspend fun renewSessionIfDue(force: Boolean = false, allowSuspended: Boolean = false): Boolean {
         val current = authPreferences.sessionFlow.firstOrNull() ?: return false
-        if (!current.isLoggedIn || current.uid.isBlank() || current.uid == "guest") return false
+        if (current.uid.isBlank() || current.uid == "guest") return false
+        if (current.cookieHeader.isBlank()) return false
+        // 正常路径只续期「已登录」会话；allowSuspended 仅给 restoreSession 用：
+        // 上次被判失效但密文仍在的会话也要能靠 SSO 换发把登录状态救回来。
+        if (!current.isLoggedIn && !allowSuspended) return false
         val now = clock()
         // 到期前兜底：服务端给的 ALF 只剩几天时，不管间隔到没到都换一次。
         // 这一条对应参考实现里「cookie 的 expire 已过就立刻刷新」的判断，
@@ -254,7 +258,7 @@ class AuthRepository(
     private suspend fun performRenewal(current: UserSession, now: Long): Boolean {
         try {
             CredentialAudit.log("renew_start")
-            val pool = renewalCoordinator.awaitRenewal()
+            val pool = renewalCoordinator.awaitRenewal(current.cookieHeader)
             if (pool.isNullOrBlank()) {
                 // 超时或没有 WebView：常见于 SSO 会话本身也过期了
                 CredentialAudit.log("renew_skipped", "reason" to "no_cookie")
@@ -375,6 +379,54 @@ class AuthRepository(
             ApiResult.Loading -> SessionProbe.SKIP
         }
 
+    /**
+     * 永久登录：应用启动时把「上次被判失效但凭据仍在」的会话无感恢复。
+     *
+     * 微博的 `ALF` 30 天硬过期，到期后服务端会回 `login=false` / `-100`。旧行为是直接
+     * 置失效并跳登录页，用户必须重新扫码。现在只要本地凭据密文还在（只有主动登出才删）：
+     * 1. 先验证原凭据是否仍被服务端接受（服务端偶发误判时直接恢复）；
+     * 2. 否则强制走一次 SSO 换发，换到带新 `ALF` 的凭据就恢复登录。
+     *
+     * @return 是否恢复为已登录。
+     */
+    suspend fun restoreSession(): Boolean {
+        val current = authPreferences.sessionFlow.firstOrNull() ?: return false
+        if (current.uid.isBlank() || current.uid == "guest") return false
+        if (!current.hasRestorableCredentials) return false
+        if (current.isLoggedIn) return true
+
+        // 1. 原凭据仍有效（例如上次只是探活 / 请求的瞬时误判）：不重新授权，直接恢复
+        val cookie = current.cookieHeader
+        if (cookie.isNotBlank() && verifyOwned(cookie, current.uid)) {
+            persistRestored(current.uid, via = "local_cookie")
+            return true
+        }
+
+        // 2. 原凭据已被服务端判过期：用 passport 长期会话换一份带新 ALF 的凭据
+        if (renewSessionIfDue(force = true, allowSuspended = true)) {
+            CredentialAudit.log("restore_ok", "via" to "sso_renew")
+            return true
+        }
+        CredentialAudit.log("restore_failed")
+        return false
+    }
+
+    private suspend fun persistRestored(uid: String, via: String) {
+        val restored = authPreferences.markSessionRestored(uid)
+        CredentialAudit.log("restore_ok", "via" to via, "changed" to restored)
+    }
+
+    /** `/api/config` 判定登录态有效，且（响应里带 uid 时）仍属于 [expectedUid]。 */
+    private suspend fun verifyOwned(cookie: String, expectedUid: String): Boolean =
+        when (val result = apiService.verifyConfig(cookie)) {
+            is ApiResult.Success -> {
+                val data = result.data.data
+                val verifiedUid = data?.user?.id?.toString().orEmpty().ifBlank { data?.uid.orEmpty() }
+                verifiedUid.isBlank() || verifiedUid == expectedUid
+            }
+            else -> false
+        }
+
     suspend fun logout() {
         CredentialAudit.log("logout")
         // 正在跑的续期必须立刻停：它写回的是刚被用户放弃的那份凭据
@@ -409,17 +461,21 @@ class AuthRepository(
         /**
          * 静默续期间隔。
          *
-         * 取 3 天：微博网页会话实测「一周左右掉」，3 天一次能在掉之前换到新凭据；
-         * 又不会每次启动都开 WebView（续期要加载 passport 页面，约几秒）。
-         * 参考实现 One 是 6 小时一次，那是原生登录接口，成本比 WebView 低得多。
+         * 取 3 天：每次成功续期都会把 `ALF` 重置为 30 天后，3 天一次即使连续失败也还有
+         * 充足重试窗口；又不会每次启动都开 WebView（续期要加载 passport 页面，约几秒）。
          */
         const val RENEWAL_INTERVAL_MS = 3L * 24 * 60 * 60 * 1000
 
         /** 续期失败后的退避：6 小时内不再重试，避免每次切前台都挂一次 WebView。 */
         const val RENEWAL_RETRY_INTERVAL_MS = 6L * 60 * 60 * 1000
 
-        /** `ALF` 剩余 ≤ 3 天时无条件续期（到期前兜底）。 */
-        const val RENEWAL_EXPIRY_MARGIN_DAYS = 3L
+        /**
+         * `ALF` 剩余 ≤ 7 天时无条件续期（到期前兜底）。
+         *
+         * 从 3 天放宽到 7 天：给强制换发 / 多次失败留出重试窗口；用户只要在剩余 7 天前
+         * 打开过一次应用，登录就能一直续下去，不会走到 30 天过期。
+         */
+        const val RENEWAL_EXPIRY_MARGIN_DAYS = 7L
     }
 }
 

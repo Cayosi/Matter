@@ -406,3 +406,46 @@ Cookie 并跳回 `m.weibo.cn` —— 登录页的「自动抓回」走的正是�
 2. WebView 与 API 请求的指纹（UA 已统一，IP 相同）是否会让 passport 直接要求重新登录。
 3. 续期与探活串行执行带来的启动延迟：最坏 25s（SSO 页面不返回时），需要观察是否影响首屏。
 
+
+---
+
+## 12. 永久登录（2026-12-24）
+
+### 目标
+
+登录一次后账号信息长期保存、自动续期，不再出现「最多 30 天就要重新登录」。
+本地的加密凭据只在用户主动登出时删除；自动失效 / 到期一律只记为待恢复。
+
+### 为什么 30 天到期仍然发生
+
+`ALF` 是服务端签发的 30 天硬过期时间，本地无法改它的值，只能让服务端**重新签发**。
+上一版静默续期直接带着仍然有效的旧 `SUB` 访问 passport SSO，服务端只会把旧会话
+原样跳回，不会重新登录、也不会重置 `ALF`——于是续期每次都拿到同一份 `ALF`，被
+`isAlfExtended` 判成空转，30 天后仍然掉线。
+
+### 本次改动
+
+| # | 改动 | 文件:要点 |
+|---|---|---|
+| 1 | **强制重新签发**：第一次 SSO 抓到的 `ALF` 没有变大时，只删除主站 `SUB` / `ALF`（保留 `SUBP` 长期会话）并重走一次 SSO，让 passport 做一次真正的自动登录，换回 `ALF` 重置为 30 天后的新 `SUB` | `SessionRenewalHost.kt`（两段式 harvest）、`WebCookieJar.kt`（`expireMainSessionCookies`） |
+| 2 | **Cookie 池按新鲜度合并**：以 `ALF` 最大的域名池为主池，其他域只补缺项；修复 m.weibo.cn 旧 `SUB` 盖过 SSO 新值导致续期永远空转 | `SessionCookiePool.kt`、`SessionRenewalHost.kt`、`LoginScreen.kt` |
+| 3 | **续期前预置 Cookie 库**：把本地权威凭据灌回 WebView，Cookie 导入登录 / Cookie 库被清后也能走 SSO；登录页进入时同样预置 | `WebCookieJar.kt`（`seed`）、`SessionRenewalHost.kt`、`LoginScreen.kt`、`MatterNavGraph.kt` |
+| 4 | **失效会话启动无感恢复**：冷启动时若凭据还在但上次被判失效，先验证原凭据；不行就强制 SSO 续期，成功后恢复已登录（不闪登录页）；续期换发成功也会恢复登录标记 | `AuthRepository.kt`（`restoreSession` / `renewSessionIfDue(allowSuspended)`）、`AuthPreferences.kt`（`markSessionRestored` / `saveRenewedCredentials`）、`MatterNavGraph.kt` |
+| 5 | **续期窗口放宽到 7 天**：`ALF` 剩余 ≤ 7 天即无条件续期，给强制换发 / 失败重试留窗口；成功一次即把到期时间推后 30 天 | `AuthRepository.kt`（`RENEWAL_EXPIRY_MARGIN_DAYS = 7`） |
+| 6 | **界面文案**：个人中心不再显示「剩 N 天」倒计时，改为「永久登录 · 凭据自动续期」 | `ProfileScreen.kt` |
+
+### 保持永久登录的条件
+
+- 应用在前台启动时会检查并续期（间隔 3 天，或 `ALF` 剩余 ≤ 7 天）；**只要打开应用时
+  距离上次成功续期不超过约 23 天**（30 天有效期 - 7 天窗口），登录状态就能一直续下去；
+- 超过 30 天没打开应用时，下次启动仍会先尝试强制 SSO 换发；passport 长期会话失效时
+  才需要重新授权；
+- 仅「Cookie 导入」且不含 `SUBP` 等 passport 长期会话的凭据无法自动续期，这类凭据
+  30 天后仍需重新获取（服务端限制，客户端无法绕过）。
+
+### 测试
+
+新增 / 更新单测：`SessionCookiePoolTest`（6 例）、`SessionRenewalCoordinatorTest`
+（请求携带权威凭据）、`AuthRepositoryTest`（原凭据有效直接恢复、SSO 换发新 `ALF`
+恢复登录、访客不恢复）、`AuthPreferencesTest`（换发与恢复将失效会话标回已登录并校验
+账号代次）、`UserSessionTest`（可恢复凭据判定）。

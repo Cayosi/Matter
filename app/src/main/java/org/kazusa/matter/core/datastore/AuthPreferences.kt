@@ -318,9 +318,34 @@ class AuthPreferences(
             if (changed) {
                 prefs[Keys.SESSION_RENEWED_AT] = renewedAt
                 prefs.remove(Keys.SESSION_RENEWAL_FAILED_AT)
+                // 换到新凭据即恢复登录：之前可能因过期被判失效（is_logged_in=false），
+                // 永久登录不允许停在「有有效凭据却仍显示未登录」的状态。
+                prefs[Keys.IS_LOGGED_IN] = true
+                prefs.remove(Keys.LAST_EXPIRE_REASON)
+                prefs.remove(Keys.LAST_EXPIRE_AT)
             }
         }
         return changed
+    }
+
+    /**
+     * 把「判定失效但凭据仍可用」的会话恢复为已登录。
+     *
+     * 只改登录标记并清掉失效原因，凭据与资料一概不动；按 [expectedUid] 做代次校验，
+     * 恢复期间换了账号就放弃写入。
+     *
+     * @return 是否写入（uid 已变化时返回 false）。
+     */
+    suspend fun markSessionRestored(expectedUid: String): Boolean {
+        var restored = false
+        context.authDataStore.edit { prefs ->
+            if ((prefs[Keys.UID] ?: "") != expectedUid) return@edit
+            prefs[Keys.IS_LOGGED_IN] = true
+            prefs.remove(Keys.LAST_EXPIRE_REASON)
+            prefs.remove(Keys.LAST_EXPIRE_AT)
+            restored = true
+        }
+        return restored
     }
 
     /**

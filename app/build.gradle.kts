@@ -74,6 +74,15 @@ android {
         versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // 可选：-PmatterAbi=arm64-v8a 只打包指定 ABI（不要用 IDE 注入的 android.injected.build.abi，它会强制 testOnly）
+        val matterAbiFilters = providers.gradleProperty("matterAbi").orNull
+            ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+        if (matterAbiFilters.isNotEmpty()) {
+            ndk {
+                abiFilters += matterAbiFilters
+            }
+        }
     }
 
     // 签名材料只从 Gradle 属性读取（CI 由 secret 解码后追加到 gradle.properties）。
